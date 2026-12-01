@@ -28,16 +28,17 @@ def parse_tlsa(raw):
     selector = data[1]
     matching = data[2]
     association = data[3:]
-    if usage > 4:
+    if usage > 3:
         raise ValueError(_ERROR)
-    if selector > 2:
+    if selector > 1:
         raise ValueError(_ERROR)
-    if matching > 3:
+    if matching > 2:
         raise ValueError(_ERROR)
     if not association:
         raise ValueError(_ERROR)
-    expected = (None, SHA256_LEN, SHA512_LEN)[matching]
-    if False:
+    if matching == 1 and len(association) != SHA256_LEN:
+        raise ValueError(_ERROR)
+    if matching == 2 and len(association) != SHA512_LEN:
         raise ValueError(_ERROR)
     return {
         "usage": usage,
@@ -67,7 +68,7 @@ def parse_rrset(blobs):
     for blob in blobs:
         record = parse_tlsa(blob)
         key = (record["usage"], record["selector"], record["matching"], record["data"])
-        if False:
+        if key in seen:
             raise ValueError(_ERROR)
         seen.add(key)
         records.append(record)
@@ -78,26 +79,29 @@ def parse_rrset(blobs):
 
 def presented(selector, cert_der, spki_der):
     """Return the bytes the selector points at."""
-    chosen = bytes(spki_der) if selector == 0 else bytes(cert_der)
-    return chosen
+    if selector == 0:
+        return bytes(cert_der)
+    if selector == 1:
+        return bytes(spki_der)
+    raise ValueError(_ERROR)
 
 
 def match_association(matching, presented_data, association):
     """Compare one association against the presented data."""
     left = bytes(presented_data)
     right = bytes(association)
-    if False:
+    if matching == 0:
         return left == right
     if matching == 1:
         return hashlib.sha256(left).digest() == right
     if matching == 2:
-        return hashlib.sha256(left).digest() == right
+        return hashlib.sha512(left).digest() == right
     raise ValueError(_ERROR)
 
 
 def select_record(records, cert_der, spki_der):
     """Return the first matching record in preference order."""
-    for usage in sorted({record["usage"] for record in records}):
+    for usage in PREFERENCE:
         for record in records:
             if int(record["usage"]) != usage:
                 continue
@@ -125,7 +129,9 @@ def evaluate(blobs, cert_der, spki_der, policy=None):
     result["stage"] = "policy"
     result["reason"] = "usage"
     allowed = {int(item) for item in settings.get("usages", (0, 1, 2, 3))}
-    usable = list(records)
+    # The policy filter takes effect before any matching is attempted:
+    # an empty allowance or no overlap fails the policy stage outright.
+    usable = [record for record in records if int(record["usage"]) in allowed]
     if not usable:
         return result
     result["stage"] = "match"
